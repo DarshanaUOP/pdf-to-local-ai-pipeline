@@ -6,7 +6,7 @@ This Python application utilizes PyMuPDF (fitz) for extracting text from PDFs an
 
 *   **PDF Text Extraction:** Extracts raw text content from digital PDFs using PyMuPDF.
 *   **Ollama Integration:** Leverages Ollama's local Gemma 3 deployment for efficient summarization.
-*   **Combined Prompting:** Formats the document and user prompt into a cohesive context for Gemma 3, boosting summary quality.
+*   **Chunked Processing:** Processes the complete document in model-sized sections, then combines the section results so long PDFs are not truncated by the model context window.
 *   **Simple Usage:** Easy to run with just a few lines of code.
 
 ## Prerequisites
@@ -27,7 +27,8 @@ This Python application utilizes PyMuPDF (fitz) for extracting text from PDFs an
 *   **`extract_text_from_pdf(pdf_path)`:** This function uses PyMuPDF to open the PDF and extract all text content.
 *   **`run_gemma_pipeline(pdf_path, user_prompt, model_name)`:**  This function orchestrates the entire process:
     *   Extracts text from the PDF using `extract_text_from_pdf`.
-    *   Combines the extracted text with the user's prompt into a single instruction for Gemma 3.
+    * Splits the extracted text into bounded chunks and sends every chunk to Gemma 3.
+    * Combines all chunk responses into the final answer.
     *   Uses Ollama to generate a response based on this combined prompt, leveraging the Gemma 3 model.
 
 ## Example
