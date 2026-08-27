@@ -29,12 +29,15 @@ documents.
 - Preserve compatibility with the project’s supported Python versions; avoid
   unnecessary newer language syntax.
 - Make focused changes and avoid unrelated refactors.
+- When a user asks for new project behavior or conventions, update this
+  `copilot-instructions.md` file so future Copilot sessions follow them.
 
 ## Validation
 
 - Run a Python syntax check after modifying Python files.
 - Run `git diff --check` before committing.
-- Update `readme.md` when user-visible processing behavior changes.
+- Update `readme.md` whenever a new feature is added or the project architecture
+  changes; also update it when user-visible processing behavior changes.
 
 ## Commits
 
