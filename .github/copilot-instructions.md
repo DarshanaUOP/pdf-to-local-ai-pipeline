@@ -15,6 +15,8 @@ documents.
 - Keep document chunks, prompts, and intermediate model responses on disk under
   `intermediate/`. Do not accumulate the complete document or all responses in
   memory.
+- Save each completed answer as `final_summary.txt` in its run-specific
+  `intermediate/` directory, while still returning the answer to the caller.
 - Process one chunk or response file at a time.
 - Keep generated intermediate data out of version control; `intermediate/*` is
   already ignored.

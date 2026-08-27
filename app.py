@@ -1,5 +1,6 @@
 from datetime import datetime
 from pathlib import Path
+import shutil
 from typing import Iterator, List
 
 import httpx
@@ -216,7 +217,7 @@ does not contain information relevant to the prompt, say so.
         return "No text layer found in PDF. (Use OCR if this is a scanned PDF)."
 
     # Step 2: Synthesize persisted responses without accumulating them in RAM.
-    return synthesize_responses(
+    final_summary = synthesize_responses(
         response_paths,
         user_prompt,
         model_name,
@@ -226,6 +227,8 @@ does not contain information relevant to the prompt, say so.
         num_predict,
         keep_alive,
     )
+    shutil.copyfile(response_dir / "final_response.txt", run_dir / "final_summary.txt")
+    return final_summary
 
 
 # Example usage

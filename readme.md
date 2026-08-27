@@ -8,6 +8,7 @@ This Python application utilizes PyMuPDF (fitz) for extracting text from PDFs an
 *   **Ollama Integration:** Leverages Ollama's local Gemma 3 deployment for efficient summarization.
 *   **Chunked Processing:** Processes the complete document in model-sized sections, then combines the section results so long PDFs are not truncated by the model context window.
 *   **Disk-backed Intermediate Data:** Stores document chunks, prompts, and responses under `intermediate/` instead of accumulating them in memory.
+*   **Saved Final Summary:** Saves the completed answer as `final_summary.txt` in the run-specific intermediate directory.
 *   **Resource-safe Defaults:** Uses a conservative model context and output limit, and unloads the model after each request to reduce Ollama memory usage; all are configurable.
 *   **Simple Usage:** Easy to run with just a few lines of code.
 
@@ -31,6 +32,7 @@ This Python application utilizes PyMuPDF (fitz) for extracting text from PDFs an
     *   Extracts text from the PDF using `extract_text_from_pdf`.
     * Splits the extracted text into bounded files and sends each file to Gemma 3 one at a time.
     * Stores prompts and responses on disk and combines response files iteratively.
+    * Saves the final summary to the run-specific `intermediate/` directory.
     *   Uses Ollama to generate a response based on this combined prompt, leveraging the Gemma 3 model.
 
 For machines with more available memory, pass larger `chunk_size`, `num_ctx`, and
