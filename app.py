@@ -1,4 +1,6 @@
-from typing import List
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator, List
 
 import fitz  # PyMuPDF
 import ollama
@@ -18,50 +20,116 @@ def split_text_into_chunks(text: str, chunk_size: int = 12000) -> List[str]:
     return [text[start:start + chunk_size] for start in range(0, len(text), chunk_size)]
 
 
+def write_pdf_chunks(
+    pdf_path: str,
+    output_dir: Path,
+    chunk_size: int,
+) -> Iterator[Path]:
+    """Write PDF text to disk in bounded chunks without retaining the document."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    chunk_number = 0
+    buffer = ""
+
+    with fitz.open(pdf_path) as doc:
+        for page in doc:
+            page_text = page.get_text("text").strip()
+            if not page_text:
+                continue
+            if buffer:
+                buffer += "\n\n"
+            buffer += page_text
+            while len(buffer) >= chunk_size:
+                chunk_number += 1
+                chunk_path = output_dir / f"document_{chunk_number:05d}.txt"
+                chunk_path.write_text(buffer[:chunk_size], encoding="utf-8")
+                yield chunk_path
+                buffer = buffer[chunk_size:]
+
+    if buffer.strip():
+        chunk_number += 1
+        chunk_path = output_dir / f"document_{chunk_number:05d}.txt"
+        chunk_path.write_text(buffer.strip(), encoding="utf-8")
+        yield chunk_path
+
+
+def generate_from_file(prompt_path: Path, response_path: Path, model_name: str) -> None:
+    """Read one prompt from disk, call the model, and persist its response."""
+    prompt = prompt_path.read_text(encoding="utf-8")
+    response = ollama.generate(
+        model=model_name,
+        prompt=prompt,
+        options={"num_ctx": 8192},
+    )
+    response_path.write_text(response["response"], encoding="utf-8")
+
+
 def synthesize_responses(
-    responses: List[str],
+    response_paths: List[Path],
     user_prompt: str,
     model_name: str,
     chunk_size: int,
+    output_dir: Path,
 ) -> str:
-    """Reduce section responses in bounded requests until one answer remains."""
-    combined = "\n\n".join(responses)
-    while len(combined) > chunk_size:
-        response_chunks = split_text_into_chunks(combined, chunk_size)
-        reduced_responses: List[str] = []
-        for response_chunk in response_chunks:
-            reduction_prompt = f"""Combine the following partial document responses.
+    """Reduce response files in bounded requests until one answer remains."""
+    round_number = 0
+    while len(response_paths) > 1:
+        round_number += 1
+        next_paths: List[Path] = []
+        group: List[str] = []
+        group_size = 0
+        group_number = 0
+
+        def reduce_group() -> None:
+            nonlocal group, group_size, group_number
+            if not group:
+                return
+            group_number += 1
+            prompt_path = output_dir / f"round_{round_number:03d}_prompt_{group_number:05d}.txt"
+            response_path = output_dir / f"round_{round_number:03d}_response_{group_number:05d}.txt"
+            partial_responses = "\n\n".join(group)
+            prompt_path.write_text(
+                f"""Combine the following partial document responses.
 Preserve all details relevant to the user's prompt; do not invent information.
 
 --- PARTIAL RESPONSES ---
-{response_chunk}
+{partial_responses}
 
 --- PROMPT ---
 {user_prompt}
-"""
-            response = ollama.generate(
-                model=model_name,
-                prompt=reduction_prompt,
-                options={"num_ctx": 8192},
+""",
+                encoding="utf-8",
             )
-            reduced_responses.append(response["response"])
-        combined = "\n\n".join(reduced_responses)
+            generate_from_file(prompt_path, response_path, model_name)
+            next_paths.append(response_path)
+            group = []
+            group_size = 0
 
-    synthesis_prompt = f"""Answer the user's prompt using all document section responses below.
+        for response_path in response_paths:
+            response_text = response_path.read_text(encoding="utf-8")
+            if group and group_size + len(response_text) > chunk_size:
+                reduce_group()
+            group.append(response_text)
+            group_size += len(response_text)
+        reduce_group()
+        response_paths = next_paths
+
+    final_response_path = response_paths[0]
+    prompt_path = output_dir / "final_prompt.txt"
+    prompt_path.write_text(
+        f"""Answer the user's prompt using all document section responses below.
 Do not omit relevant information just because it appeared in a later section.
 
 --- SECTION RESPONSES ---
-{combined}
+{final_response_path.read_text(encoding="utf-8")}
 
 --- PROMPT ---
 {user_prompt}
-"""
-    response = ollama.generate(
-        model=model_name,
-        prompt=synthesis_prompt,
-        options={"num_ctx": 8192},
+""",
+        encoding="utf-8",
     )
-    return response["response"]
+    final_response_path = output_dir / "final_response.txt"
+    generate_from_file(prompt_path, final_response_path, model_name)
+    return final_response_path.read_text(encoding="utf-8")
 
 
 def run_gemma_pipeline(
@@ -69,37 +137,49 @@ def run_gemma_pipeline(
     user_prompt: str,
     model_name: str = "gemma3:4b",
     chunk_size: int = 12000,
+    intermediate_dir: str = "intermediate",
 ) -> str:
-    # Step 1: Extract text from PDF
-    pdf_text = extract_text_from_pdf(pdf_path)
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be greater than zero")
 
-    if not pdf_text:
-        return "No text layer found in PDF. (Use OCR if this is a scanned PDF)."
+    run_dir = Path(intermediate_dir) / (
+        f"{Path(pdf_path).stem}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
+    )
+    document_dir = run_dir / "document"
+    response_dir = run_dir / "responses"
+    response_dir.mkdir(parents=True, exist_ok=True)
 
-    # Step 2: Process the complete document in bounded requests so the model
-    # context window cannot truncate the beginning or end of the PDF.
-    chunks = split_text_into_chunks(pdf_text, chunk_size)
-    chunk_responses: List[str] = []
-    for index, chunk in enumerate(chunks, start=1):
-        chunk_prompt = f"""Answer the user's prompt using document section {index} of {len(chunks)}.
+    # Step 1: Extract and persist document chunks without retaining the PDF.
+    chunk_paths = write_pdf_chunks(pdf_path, document_dir, chunk_size)
+    response_paths: List[Path] = []
+    for index, chunk_path in enumerate(chunk_paths, start=1):
+        prompt_path = run_dir / f"prompt_{index:05d}.txt"
+        response_path = response_dir / f"response_{index:05d}.txt"
+        chunk_prompt = f"""Answer the user's prompt using this document section.
 Retain important details from this section for the final answer. If the section
 does not contain information relevant to the prompt, say so.
 
 --- DOCUMENT TEXT ---
-{chunk}
+{chunk_path.read_text(encoding="utf-8")}
 
 --- PROMPT ---
 {user_prompt}
 """
-        response = ollama.generate(
-            model=model_name,
-            prompt=chunk_prompt,
-            options={"num_ctx": 8192},
-        )
-        chunk_responses.append(response["response"])
+        prompt_path.write_text(chunk_prompt, encoding="utf-8")
+        generate_from_file(prompt_path, response_path, model_name)
+        response_paths.append(response_path)
 
-    # Step 3: Combine every section response into the final answer.
-    return synthesize_responses(chunk_responses, user_prompt, model_name, chunk_size)
+    if not response_paths:
+        return "No text layer found in PDF. (Use OCR if this is a scanned PDF)."
+
+    # Step 2: Synthesize persisted responses without accumulating them in RAM.
+    return synthesize_responses(
+        response_paths,
+        user_prompt,
+        model_name,
+        chunk_size,
+        response_dir,
+    )
 
 
 # Example usage
