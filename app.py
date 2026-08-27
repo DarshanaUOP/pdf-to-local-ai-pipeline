@@ -2,13 +2,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator, List
 
-import fitz  # PyMuPDF
+import httpx
 import ollama
+import pymupdf
 
 
 def extract_text_from_pdf(pdf_path: str) -> str:
     """Extracts raw text content from a digital PDF."""
-    with fitz.open(pdf_path) as doc:
+    with pymupdf.open(pdf_path) as doc:
         pages = [page.get_text("text").strip() for page in doc]
     return "\n\n".join(page for page in pages if page).strip()
 
@@ -30,7 +31,7 @@ def write_pdf_chunks(
     chunk_number = 0
     buffer = ""
 
-    with fitz.open(pdf_path) as doc:
+    with pymupdf.open(pdf_path) as doc:
         for page in doc:
             page_text = page.get_text("text").strip()
             if not page_text:
@@ -52,14 +53,29 @@ def write_pdf_chunks(
         yield chunk_path
 
 
-def generate_from_file(prompt_path: Path, response_path: Path, model_name: str) -> None:
+def generate_from_file(
+    prompt_path: Path,
+    response_path: Path,
+    model_name: str,
+    num_ctx: int,
+    num_predict: int,
+    keep_alive: str,
+) -> None:
     """Read one prompt from disk, call the model, and persist its response."""
     prompt = prompt_path.read_text(encoding="utf-8")
-    response = ollama.generate(
-        model=model_name,
-        prompt=prompt,
-        options={"num_ctx": 8192},
-    )
+    try:
+        response = ollama.generate(
+            model=model_name,
+            prompt=prompt,
+            options={"num_ctx": num_ctx, "num_predict": num_predict},
+            keep_alive=keep_alive,
+        )
+    except (ollama.ResponseError, httpx.RemoteProtocolError) as error:
+        raise RuntimeError(
+            "Ollama stopped while processing a prompt. This usually means "
+            "the model exceeded available memory. Reduce chunk_size, num_ctx, "
+            "or num_predict, and verify Ollama has enough RAM."
+        ) from error
     response_path.write_text(response["response"], encoding="utf-8")
 
 
@@ -69,6 +85,9 @@ def synthesize_responses(
     model_name: str,
     chunk_size: int,
     output_dir: Path,
+    num_ctx: int,
+    num_predict: int,
+    keep_alive: str,
 ) -> str:
     """Reduce response files in bounded requests until one answer remains."""
     round_number = 0
@@ -99,7 +118,14 @@ Preserve all details relevant to the user's prompt; do not invent information.
 """,
                 encoding="utf-8",
             )
-            generate_from_file(prompt_path, response_path, model_name)
+            generate_from_file(
+                prompt_path,
+                response_path,
+                model_name,
+                num_ctx,
+                num_predict,
+                keep_alive,
+            )
             next_paths.append(response_path)
             group = []
             group_size = 0
@@ -128,7 +154,14 @@ Do not omit relevant information just because it appeared in a later section.
         encoding="utf-8",
     )
     final_response_path = output_dir / "final_response.txt"
-    generate_from_file(prompt_path, final_response_path, model_name)
+    generate_from_file(
+        prompt_path,
+        final_response_path,
+        model_name,
+        num_ctx,
+        num_predict,
+        keep_alive,
+    )
     return final_response_path.read_text(encoding="utf-8")
 
 
@@ -136,11 +169,14 @@ def run_gemma_pipeline(
     pdf_path: str,
     user_prompt: str,
     model_name: str = "gemma3:4b",
-    chunk_size: int = 12000,
+    chunk_size: int = 3000,
     intermediate_dir: str = "intermediate",
+    num_ctx: int = 1024,
+    num_predict: int = 256,
+    keep_alive: str = "0",
 ) -> str:
-    if chunk_size <= 0:
-        raise ValueError("chunk_size must be greater than zero")
+    if chunk_size <= 0 or num_ctx <= 0 or num_predict <= 0:
+        raise ValueError("chunk_size, num_ctx, and num_predict must be greater than zero")
 
     run_dir = Path(intermediate_dir) / (
         f"{Path(pdf_path).stem}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
@@ -166,7 +202,14 @@ does not contain information relevant to the prompt, say so.
 {user_prompt}
 """
         prompt_path.write_text(chunk_prompt, encoding="utf-8")
-        generate_from_file(prompt_path, response_path, model_name)
+        generate_from_file(
+            prompt_path,
+            response_path,
+            model_name,
+            num_ctx,
+            num_predict,
+            keep_alive,
+        )
         response_paths.append(response_path)
 
     if not response_paths:
@@ -179,13 +222,16 @@ does not contain information relevant to the prompt, say so.
         model_name,
         chunk_size,
         response_dir,
+        num_ctx,
+        num_predict,
+        keep_alive,
     )
 
 
 # Example usage
 if __name__ == "__main__":
     result = run_gemma_pipeline(
-        pdf_path="sample/a.pdf", 
+        pdf_path="sample/389_1786711190916.pdf", 
         user_prompt="Summarize the main points of this document."
     )
     print(result)
